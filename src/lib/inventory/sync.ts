@@ -23,7 +23,7 @@ import { db, schema } from "@/db";
 import { syncEbayListings } from "@/lib/ebay/listings";
 import { endFixedPriceItem, reviseItemSku } from "@/lib/ebay/trading";
 import { acquireLock, getSetting, releaseLock } from "@/lib/settings";
-import { baseSku, sameBase, unitLabel, unitNoFromSku, unitSku } from "@/lib/sku";
+import { EBAY_MAX_SKU, WIX_MAX_SKU, baseSku, sameBase, unitLabel, unitNoFromSku, unitSku } from "@/lib/sku";
 import { logSync } from "@/lib/sync/upsert-order";
 import { markOutOfStock, queryInventoryItems, updateVariantSku, wixConfigured } from "@/lib/wix/client";
 
@@ -305,11 +305,11 @@ export async function writeUnitSkus(budgetMs = 150_000) {
   for (const u of avail) {
     // Each channel keeps its OWN part number; only the unit number is added.
     // (eBay "A2059068205KZ-U0005" and website "A2059068205-U0005" are the same unit.)
-    const wantFor = (current: string | null) => unitSku(baseSku(current) ?? u.baseSku, u.unitNo);
+    const wantFor = (current: string | null, max: number) => unitSku(baseSku(current) ?? u.baseSku, u.unitNo, max);
 
     if (u.ebayListingId) {
       const [l] = await db.select().from(L).where(eq(L.id, u.ebayListingId));
-      const want = l ? wantFor(l.externalSku) : "";
+      const want = l ? wantFor(l.externalSku, EBAY_MAX_SKU) : "";
       const writable = l && l.status === "ACTIVE" && l.listingType === "FixedPriceItem" && !l.hasVariations;
       if (writable && (l.externalSku ?? "").trim() !== want) {
         if (Date.now() - t0 > budgetMs) {
@@ -330,8 +330,21 @@ export async function writeUnitSkus(budgetMs = 150_000) {
 
     if (u.wixItemId && wixConfigured()) {
       const [w] = await db.select().from(W).where(eq(W.inventoryItemId, u.wixItemId));
-      const want = w ? wantFor(w.sku) : "";
-      if (w && w.status === "ACTIVE" && (w.sku ?? "").trim() !== want) {
+      // Not shortened: if part number + unit number is over Wix's limit, you shorten it on Wix yourself
+      const want = w ? unitSku(baseSku(w.sku) ?? u.baseSku, u.unitNo, Infinity) : "";
+      if (w && w.status === "ACTIVE" && (w.sku ?? "").trim() !== want && want.length > WIX_MAX_SKU) {
+        const label = unitLabel(u.unitNo);
+        await logInventory({
+          unitId: u.id,
+          unitNo: u.unitNo,
+          channel: "WIX",
+          action: "SKIPPED",
+          externalId: w.productId,
+          title: w.name,
+          ok: false,
+          note: `SKU too long for Wix with the unit number added (${want.length} of max ${WIX_MAX_SKU}). Shorten "${baseSku(w.sku) ?? ""}" on Wix to ${WIX_MAX_SKU - label.length - 1} characters or fewer`,
+        });
+      } else if (w && w.status === "ACTIVE" && (w.sku ?? "").trim() !== want) {
         if (Date.now() - t0 > budgetMs) {
           res.remaining++;
         } else {
