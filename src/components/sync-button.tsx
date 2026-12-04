@@ -16,6 +16,7 @@ export function SyncButton() {
       const data = (await res.json()) as Record<string, { ok: boolean; count?: number; error?: string }>;
       setMsg(
         Object.entries(data)
+          .filter(([, v]) => v && typeof v === "object" && "ok" in v) // order syncs only
           .map(([k, v]) => `${k}: ${v.ok ? `${v.count} orders` : "failed"}`)
           .join(" · "),
       );

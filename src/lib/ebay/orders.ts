@@ -44,6 +44,7 @@ export type EbayOrder = {
   }[];
   lineItems: {
     lineItemId: string;
+    legacyItemId?: string;
     sku?: string;
     title: string;
     quantity: number;
@@ -100,6 +101,7 @@ export function normaliseEbayOrder(o: EbayOrder, channelAccountId: string): Norm
     raw: o,
     items: o.lineItems.map((l) => ({
       externalLineId: l.lineItemId,
+      externalItemId: l.legacyItemId ?? null,
       externalSku: l.sku ?? null,
       title: l.title,
       quantity: l.quantity,

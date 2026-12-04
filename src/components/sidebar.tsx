@@ -6,13 +6,14 @@ import { usePathname } from "next/navigation";
 const NAV = [
   { href: "/", label: "Overview" },
   { href: "/orders", label: "Orders" },
+  { href: "/inventory", label: "Inventory" },
   { href: "/listings", label: "Listings" },
   { href: "/pricing", label: "Dead-stock pricing", short: "Pricing" },
   { href: "/insights", label: "Sales insights", short: "Insights" },
   { href: "/settings", label: "Connections" },
 ];
 
-const LATER = ["Inventory", "Shipping", "Returns", "Messages"];
+const LATER = ["Shipping", "Returns", "Messages"];
 
 function useIsActive() {
   const path = usePathname();

@@ -183,3 +183,11 @@ export async function reviseItemPrice(itemId: string, price: number, currency = 
     },
   });
 }
+
+/**
+ * Change the custom label (SKU) of a live fixed-price listing. Same item number,
+ * watchers and history are kept. eBay's limit is 50 characters.
+ */
+export async function reviseItemSku(itemId: string, sku: string) {
+  await tradingCall("ReviseFixedPriceItem", { Item: { ItemID: itemId, SKU: sku } });
+}

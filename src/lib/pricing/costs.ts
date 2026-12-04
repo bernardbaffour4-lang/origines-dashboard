@@ -6,6 +6,7 @@
  */
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { db, schema } from "@/db";
+import { baseSku } from "@/lib/sku";
 import { toMoney } from "@/lib/money";
 
 const P = schema.pricingItems;
@@ -135,7 +136,11 @@ export async function buildTemplate() {
     .from(L)
     .where(and(eq(L.status, "ACTIVE"), isNotNull(L.externalSku)));
   const seen = new Map<string, { title: string | null; price: string | null }>();
-  for (const l of listings) if (l.sku && !seen.has(l.sku)) seen.set(l.sku, { title: l.title, price: l.price });
+  // One row per part number ("7493639-U0012" → "7493639")
+  for (const l of listings) {
+    const sku = baseSku(l.sku);
+    if (sku && !seen.has(sku)) seen.set(sku, { title: l.title, price: l.price });
+  }
   const skus = [...seen.keys()].sort();
   const saved = skus.length ? await db.select().from(P).where(inArray(P.sku, skus)) : [];
   const bySku = new Map(saved.map((s) => [s.sku, s]));

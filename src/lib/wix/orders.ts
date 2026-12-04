@@ -40,6 +40,7 @@ export type WixOrder = {
     quantity: number;
     price?: Price;
     physicalProperties?: { sku?: string };
+    catalogReference?: { catalogItemId?: string; appId?: string };
   }[];
 };
 
@@ -98,6 +99,7 @@ export function normaliseWixOrder(o: WixOrder, channelAccountId: string): Normal
     raw: o,
     items: (o.lineItems ?? []).map((l) => ({
       externalLineId: l.id,
+      externalItemId: l.catalogReference?.catalogItemId ?? null,
       externalSku: l.physicalProperties?.sku ?? null,
       title: l.productName?.original ?? l.productName?.translated ?? "Item",
       quantity: l.quantity,

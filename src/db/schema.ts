@@ -2,7 +2,7 @@
 // Every channel (eBay, Wix, ...) is synced INTO these tables;
 // the dashboard only ever reads from here.
 
-import { relations } from "drizzle-orm";
+import { relations, sql } from "drizzle-orm";
 import {
   boolean,
   index,
@@ -200,6 +200,77 @@ export const relistLog = pgTable(
   (t) => [index("relist_status").on(t.status), index("relist_created").on(t.createdAt)],
 );
 
+// Wix Stores products (one row per variant inventory item). Kept apart from
+// channel_listings so the eBay-only pages (Listings, Pricing) are unaffected.
+export const wixProducts = pgTable(
+  "wix_products",
+  {
+    inventoryItemId: text("inventory_item_id").primaryKey(),
+    productId: text("product_id").notNull(),
+    variantId: text("variant_id"),
+    name: text("name"),
+    sku: text("sku"),
+    trackQuantity: boolean("track_quantity").notNull().default(false),
+    quantity: integer("quantity"), // only when trackQuantity
+    inStock: boolean("in_stock"),
+    availability: text("availability"), // IN_STOCK / OUT_OF_STOCK / PREORDER
+    status: text("status").notNull().default("ACTIVE"), // ACTIVE / REMOVED (deleted on Wix)
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index("wix_products_product").on(t.productId)],
+);
+
+// One row per PHYSICAL item. Each unit has its own number (U0001, U0002 …),
+// written onto its eBay custom label and Wix SKU as "<part number>-U0001",
+// and is linked to at most one eBay listing and one Wix product.
+// Twins (same part number, same details) are separate units.
+export const units = pgTable(
+  "units",
+  {
+    id: id(),
+    unitNo: integer("unit_no")
+      .notNull()
+      .unique()
+      .default(sql`nextval('unit_no_seq')`),
+    baseSku: text("base_sku"), // the part number, without "-U0001"
+    title: text("title"),
+    ebayListingId: text("ebay_listing_id")
+      .unique()
+      .references(() => channelListings.id, { onDelete: "set null" }),
+    wixItemId: text("wix_item_id")
+      .unique()
+      .references(() => wixProducts.inventoryItemId, { onDelete: "set null" }),
+    status: text("status").notNull().default("AVAILABLE"), // AVAILABLE / SOLD
+    soldAt: timestamp("sold_at", { withTimezone: true }),
+    soldVia: channelEnum("sold_via"),
+    soldRef: text("sold_ref"),
+    closeDone: boolean("close_done").notNull().default(true), // false = partner listing still to close
+    pairedBy: text("paired_by"), // AUTO / MANUAL (null = single channel)
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index("units_base_sku").on(t.baseSku), index("units_status").on(t.status)],
+);
+
+// Every action the inventory sync takes (or couldn't take) on eBay / Wix
+export const inventoryLog = pgTable(
+  "inventory_log",
+  {
+    id: id(),
+    unitId: text("unit_id"),
+    unitNo: integer("unit_no"),
+    channel: channelEnum("channel"),
+    action: text("action").notNull(), // SKU_WRITTEN / EBAY_ENDED / WIX_OUT_OF_STOCK / SOLD / PAIRED / UNPAIRED / SKIPPED / FAILED
+    externalId: text("external_id"),
+    title: text("title"),
+    ok: boolean("ok").notNull().default(true),
+    note: text("note"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("inventory_log_created").on(t.createdAt), index("inventory_log_unit").on(t.unitId)],
+);
+
 // Simple key/value settings editable from the dashboard (e.g. auto-relist on/off)
 export const appSettings = pgTable("app_settings", {
   key: text("key").primaryKey(),
@@ -276,6 +347,7 @@ export const orderItems = pgTable("order_items", {
   productId: text("product_id").references(() => products.id),
   externalSku: text("external_sku"),
   externalLineId: text("external_line_id"),
+  externalItemId: text("external_item_id"), // eBay item number / Wix product ID the line was bought from
   title: text("title").notNull(),
   quantity: integer("quantity").notNull(),
   unitPrice: money("unit_price").notNull(),
