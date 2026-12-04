@@ -130,6 +130,31 @@ browsing hours. It only manages eBay **Buy It Now** listings that have a **SKU**
 Every change is logged in `pricing_log` (shown on the page) — your record of when each price applied.
 Not automated yet: sending offers to watchers (shown as a to-do with the price) and Wix prices.
 
+## Inventory — one record per physical item
+
+`/inventory` treats every listed item as an individual **unit**, even when two listings have identical details.
+
+- Each unit gets its own number (U0001, U0002 …). It is written onto the eBay **custom label** and the Wix
+  **SKU** as `<part number>-U0012`, e.g. `7493639-U0012`. Each channel keeps its own part number; only the
+  unit number is added.
+- A unit is linked to at most one eBay listing and one Wix product. Sales are matched to the exact unit by the
+  eBay item number / Wix product bought (then by the unit number in the SKU) — twins are never confused.
+- **Every 5 minutes** (`/api/sync`): orders are fetched; eBay listings and Wix products refreshed; new ones get a
+  unit; a part number that appears **exactly once on eBay and exactly once on Wix** is paired automatically;
+  **sold units close their partner** (eBay listing ended, Wix product out of stock); missing unit numbers are
+  written (time-limited per run — any left over continue next run).
+- Twins and near-miss part numbers are **suggested** for pairing; you confirm. You can also pair by typing a unit
+  number, or unpair (unpaired items are never auto-paired again).
+- A listing copied with eBay "Sell similar" (which copies the custom label) gets its own new unit number.
+- **Nothing re-opens automatically.** "Mark available again" changes the status only — relist yourself.
+- Not closed automatically: eBay auctions and multi-variation listings (shown under "Needs you").
+- The 6am relist job never relists a sold unit.
+- Pricing and Sales insights read the part number without `-U0012`, so they work exactly as before.
+- Off switch at the top of the page (no redeploy needed).
+
+Wix needs `WIX_API_KEY` (permission to manage Wix Stores products and inventory, and read eCommerce orders) and
+`WIX_SITE_ID`. Database change: run `drizzle/0003_inventory_units.sql` in Supabase SQL Editor (safe to run twice).
+
 ## Project map
 
 ```

@@ -6,6 +6,7 @@
  */
 import { and, eq, gte, notInArray } from "drizzle-orm";
 import { db, schema } from "@/db";
+import { baseSku } from "@/lib/sku";
 
 const { orders: O, orderItems: OI } = schema;
 
@@ -117,8 +118,9 @@ export function classify(title: string) {
 const bandFor = (unitPrice: number) => PRICE_BANDS.find(([, max]) => unitPrice < max)![0];
 
 // Normalise titles so the same part listed twice groups together when there's no SKU
+// By part number — "7493639-U0012" and "7493639-U0013" are the same part
 const partKey = (sku: string | null, title: string) =>
-  sku?.trim() ? `SKU:${sku.trim().toUpperCase()}` : title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  baseSku(sku) ? `SKU:${baseSku(sku)!.toUpperCase()}` : title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
 // ---------- Aggregation ----------
 

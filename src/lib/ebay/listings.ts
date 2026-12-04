@@ -194,6 +194,16 @@ export async function runRelist({ trigger }: { trigger: "CRON" | "MANUAL" }): Pr
       )
       .orderBy(asc(L.startTime));
 
+    // Never relist a physical item that has sold (unit marked SOLD on the Inventory page)
+    const soldListings = new Set<string>();
+    if (due.length) {
+      const rows = await db
+        .select({ listingId: schema.units.ebayListingId })
+        .from(schema.units)
+        .where(and(eq(schema.units.status, "SOLD"), inArray(schema.units.ebayListingId, due.map((l) => l.id))));
+      for (const r of rows) if (r.listingId) soldListings.add(r.listingId);
+    }
+
     let processed = 0;
     for (const l of due) {
       if (processed >= cfg.maxPerRun || Date.now() - t0 > cfg.timeBudgetMs) {
@@ -207,7 +217,9 @@ export async function runRelist({ trigger }: { trigger: "CRON" | "MANUAL" }): Pr
         ? "Has variations — not relisted automatically"
         : (l.quantity ?? 0) <= 0
           ? "Quantity is 0 — nothing to relist"
-          : null;
+          : soldListings.has(l.id)
+            ? "Sold — marked sold on the Inventory page"
+            : null;
       if (skipReason) {
         const [already] = await db
           .select({ id: R.id })

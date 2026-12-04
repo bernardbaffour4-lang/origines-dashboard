@@ -12,6 +12,10 @@ import { logSync } from "@/lib/sync/upsert-order";
 import { syncEbayListings } from "@/lib/ebay/listings";
 import { reviseItemPrice } from "@/lib/ebay/trading";
 import { getListingViews30d } from "@/lib/ebay/traffic";
+import { BASE_SKU_REGEX, baseSku } from "@/lib/sku";
+
+// Inlined as a literal: a bound parameter would make SELECT and GROUP BY differ
+const BASE_SKU_PATTERN = sql.raw(`'${BASE_SKU_REGEX}'`);
 import { PRICING } from "./config";
 import { priceItem, type PricingResult } from "./engine";
 
@@ -55,11 +59,13 @@ export async function buildPlan(now = new Date()): Promise<Plan> {
     .from(L)
     .where(and(eq(L.status, "ACTIVE"), eq(L.listingType, "FixedPriceItem"), eq(L.hasVariations, false)));
 
-  const noSku = listings.filter((l) => !l.externalSku).length;
+  // Grouped by part number: "7493639-U0012" and "7493639-U0013" price together as "7493639"
+  const noSku = listings.filter((l) => !baseSku(l.externalSku)).length;
   const bySku = new Map<string, typeof listings>();
   for (const l of listings) {
-    if (!l.externalSku || (l.quantity ?? 0) <= 0 || l.price == null) continue;
-    bySku.set(l.externalSku, [...(bySku.get(l.externalSku) ?? []), l]);
+    const sku = baseSku(l.externalSku);
+    if (!sku || (l.quantity ?? 0) <= 0 || l.price == null) continue;
+    bySku.set(sku, [...(bySku.get(sku) ?? []), l]);
   }
   const skus = [...bySku.keys()];
   if (!skus.length) return { rows: [], missingCost: [], noSku };
@@ -68,23 +74,25 @@ export async function buildPlan(now = new Date()): Promise<Plan> {
   const itemBySku = new Map(items.map((i) => [i.sku, i]));
 
   // Last sale per SKU (any channel)
+  const soldBase = sql<string>`regexp_replace(${schema.orderItems.externalSku}, ${BASE_SKU_PATTERN}, '')`;
   const sold = await db
-    .select({ sku: schema.orderItems.externalSku, at: max(schema.orders.placedAt) })
+    .select({ sku: soldBase, at: max(schema.orders.placedAt) })
     .from(schema.orderItems)
     .innerJoin(schema.orders, eq(schema.orderItems.orderId, schema.orders.id))
-    .where(inArray(schema.orderItems.externalSku, skus))
-    .groupBy(schema.orderItems.externalSku);
+    .where(inArray(soldBase, skus))
+    .groupBy(soldBase);
   const lastSold = new Map(sold.map((s) => [s.sku!, s.at ? new Date(s.at) : null]));
 
   // First-listed estimate from relist history (relist date minus the listing's age then)
+  const relistBase = sql<string>`regexp_replace(${schema.relistLog.sku}, ${BASE_SKU_PATTERN}, '')`;
   const est = await db
     .select({
-      sku: schema.relistLog.sku,
+      sku: relistBase,
       at: sql<string>`min(${schema.relistLog.createdAt} - make_interval(days => ${schema.relistLog.ageDays}))`,
     })
     .from(schema.relistLog)
-    .where(and(inArray(schema.relistLog.sku, skus), isNotNull(schema.relistLog.ageDays)))
-    .groupBy(schema.relistLog.sku);
+    .where(and(inArray(relistBase, skus), isNotNull(schema.relistLog.ageDays)))
+    .groupBy(relistBase);
   const firstListedEst = new Map(est.map((e) => [e.sku!, e.at ? new Date(e.at) : null]));
 
   const rows: PlanRow[] = [];
@@ -170,7 +178,7 @@ async function refreshViews(now: Date) {
   const listings = await db
     .select({ sku: L.externalSku, itemId: L.externalId, startTime: L.startTime })
     .from(L)
-    .where(and(eq(L.status, "ACTIVE"), inArray(L.externalSku, staleSkus)));
+    .where(and(eq(L.status, "ACTIVE"), inArray(sql`regexp_replace(${L.externalSku}, ${BASE_SKU_PATTERN}, '')`, staleSkus)));
   if (!listings.length) return 0;
 
   const views = await getListingViews30d(listings.map((l) => l.itemId));
@@ -180,8 +188,9 @@ async function refreshViews(now: Date) {
     const liveDays = l.startTime ? (now.getTime() - l.startTime.getTime()) / DAY : 30;
     // Too new to judge (e.g. relisted this week): leave unknown
     const rate = raw == null || liveDays < 5 ? null : Math.round((raw * 30) / Math.min(30, liveDays));
-    const prev = perSku.get(l.sku!);
-    perSku.set(l.sku!, rate == null ? (prev ?? null) : Math.max(prev ?? 0, rate));
+    const sku = baseSku(l.sku)!;
+    const prev = perSku.get(sku);
+    perSku.set(sku, rate == null ? (prev ?? null) : Math.max(prev ?? 0, rate));
   }
   for (const [sku, v] of perSku) {
     await db.update(P).set({ views30d: v, viewsUpdatedAt: now }).where(eq(P.sku, sku));

@@ -1,6 +1,7 @@
-import { eq, inArray, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db, schema } from "@/db";
 import type { ChannelName, OrderStatus } from "@/db/schema";
+import { markUnitSold, resolveUnitForLine } from "@/lib/inventory/sync";
 
 export type NormalisedOrder = {
   channel: ChannelName;
@@ -29,6 +30,7 @@ export type NormalisedOrder = {
   raw?: unknown;
   items: {
     externalLineId?: string | null;
+    externalItemId?: string | null; // eBay item number / Wix product ID
     externalSku?: string | null;
     title: string;
     quantity: number;
@@ -39,15 +41,20 @@ export type NormalisedOrder = {
 
 /**
  * Insert or update one order from any channel.
- * - Line items are matched to your products by SKU.
- * - The first time an order is seen (and isn't cancelled), stock is
- *   decremented and a SALE movement is logged.
+ * - Each line is matched to the exact unit (physical item) it was bought from:
+ *   the eBay item number / Wix product, then the unit number in the SKU.
+ * - The first time an order is seen (and isn't cancelled), those units are
+ *   marked SOLD — the inventory sync then closes their other listing.
  * Returns true if the order was new.
  */
 export async function upsertOrder(o: NormalisedOrder): Promise<boolean> {
-  return db.transaction(async (tx) => {
-    const { items, fees, ...orderFields } = o;
+  const { items, fees, ...orderFields } = o;
 
+  // Resolve units first (outside the transaction; one query at a time)
+  const units: Awaited<ReturnType<typeof resolveUnitForLine>>[] = [];
+  for (const i of items) units.push(await resolveUnitForLine(o.channel, i.externalItemId, i.externalSku));
+
+  const inserted = await db.transaction(async (tx) => {
     const [row] = await tx
       .insert(schema.orders)
       .values({ ...orderFields, raw: o.raw ?? null })
@@ -77,25 +84,11 @@ export async function upsertOrder(o: NormalisedOrder): Promise<boolean> {
       // xmax = 0 only on a fresh insert — tells us whether the row is new
       .returning({ id: schema.orders.id, inserted: sql<boolean>`(xmax = 0)` });
 
-    // Match SKUs to products
-    const skus = [...new Set(items.map((i) => i.externalSku).filter(Boolean))] as string[];
-    const products = skus.length
-      ? await tx
-          .select({ id: schema.products.id, sku: schema.products.sku })
-          .from(schema.products)
-          .where(inArray(schema.products.sku, skus))
-      : [];
-    const bySku = new Map(products.map((p) => [p.sku, p.id]));
-
     // Replace line items and fees (cheap, keeps them in sync with the channel)
     await tx.delete(schema.orderItems).where(eq(schema.orderItems.orderId, row.id));
     if (items.length) {
       await tx.insert(schema.orderItems).values(
-        items.map((i) => ({
-          ...i,
-          orderId: row.id,
-          productId: i.externalSku ? (bySku.get(i.externalSku) ?? null) : null,
-        })),
+        items.map((i) => ({ ...i, orderId: row.id })),
       );
     }
     if (fees) {
@@ -104,26 +97,17 @@ export async function upsertOrder(o: NormalisedOrder): Promise<boolean> {
         await tx.insert(schema.fees).values(fees.map((f) => ({ ...f, orderId: row.id })));
       }
     }
-
-    // New, live order → take the stock out
-    if (row.inserted && o.status !== "CANCELLED" && o.status !== "REFUNDED") {
-      for (const i of items) {
-        const productId = i.externalSku ? bySku.get(i.externalSku) : undefined;
-        if (!productId) continue;
-        await tx
-          .update(schema.products)
-          .set({ quantity: sql`${schema.products.quantity} - ${i.quantity}` })
-          .where(eq(schema.products.id, productId));
-        await tx.insert(schema.stockMovements).values({
-          productId,
-          change: -i.quantity,
-          reason: "SALE",
-          reference: `${o.channel}:${o.orderNumber ?? o.externalId}`,
-        });
-      }
-    }
     return row.inserted;
   });
+
+  // New, live order → those exact units are sold
+  if (inserted && o.status !== "CANCELLED" && o.status !== "REFUNDED") {
+    for (const [idx, i] of items.entries()) {
+      const unit = units[idx];
+      if (unit) await markUnitSold(unit, o.channel, `${o.channel === "EBAY" ? "eBay" : "Website"} order ${o.orderNumber ?? o.externalId}`, i.title);
+    }
+  }
+  return inserted;
 }
 
 export async function logSync(
