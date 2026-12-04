@@ -6,7 +6,8 @@
  * Pricing and Sales insights work on the part number, so they call baseSku().
  */
 
-const EBAY_MAX_SKU = 50; // eBay custom label limit
+export const EBAY_MAX_SKU = 50; // eBay custom label limit
+export const WIX_MAX_SKU = 40; // Wix Stores variant SKU limit
 
 /** "7493639-U0012" → "7493639". Plain SKUs are returned trimmed. */
 export function baseSku(s: string | null | undefined): string | null {
@@ -24,11 +25,11 @@ export function unitNoFromSku(s: string | null | undefined): number | null {
 
 export const unitLabel = (unitNo: number) => `U${String(unitNo).padStart(4, "0")}`;
 
-/** The SKU written to eBay and Wix for a unit. */
-export function unitSku(base: string | null, unitNo: number) {
+/** The SKU written to eBay and Wix for a unit. A long part number is shortened to fit the channel's limit. */
+export function unitSku(base: string | null, unitNo: number, maxLength = EBAY_MAX_SKU) {
   const label = unitLabel(unitNo);
   if (!base) return label;
-  const room = EBAY_MAX_SKU - label.length - 1;
+  const room = maxLength - label.length - 1;
   return `${base.slice(0, room).trim()}-${label}`;
 }
 

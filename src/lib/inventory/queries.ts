@@ -1,7 +1,7 @@
 import { desc, eq } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { getSetting } from "@/lib/settings";
-import { baseSku, unitLabel, unitSku } from "@/lib/sku";
+import { EBAY_MAX_SKU, WIX_MAX_SKU, baseSku, unitLabel, unitSku } from "@/lib/sku";
 import { wixConfigured } from "@/lib/wix/client";
 import { matchReason } from "./match";
 import { INVENTORY_SETTINGS } from "./sync";
@@ -64,7 +64,7 @@ export async function getUnitsView(filter: UnitFilter, q?: string) {
     const l = u.ebayListingId ? lById.get(u.ebayListingId) : undefined;
     const w = u.wixItemId ? wById.get(u.wixItemId) : undefined;
     // Each channel keeps its own part number; only the unit number is added
-    const wantFor = (current: string | null | undefined) => unitSku(baseSku(current) ?? u.baseSku, u.unitNo);
+    const wantFor = (current: string | null | undefined, max: number) => unitSku(baseSku(current) ?? u.baseSku, u.unitNo, max);
     const want = unitSku(u.baseSku, u.unitNo);
     const ebay = l
       ? {
@@ -88,8 +88,8 @@ export async function getUnitsView(filter: UnitFilter, q?: string) {
       : null;
     const skuPending =
       u.status === "AVAILABLE" &&
-      ((!!ebay?.live && ebay.closable && (ebay.sku ?? "").trim() !== wantFor(ebay.sku)) ||
-        (!!wx && w?.status === "ACTIVE" && (wx.sku ?? "").trim() !== wantFor(wx.sku)));
+      ((!!ebay?.live && ebay.closable && (ebay.sku ?? "").trim() !== wantFor(ebay.sku, EBAY_MAX_SKU)) ||
+        (!!wx && w?.status === "ACTIVE" && (wx.sku ?? "").trim() !== wantFor(wx.sku, Infinity) && wantFor(wx.sku, Infinity).length <= WIX_MAX_SKU));
     let attention: string | null = null;
     if (u.status === "SOLD" && ebay?.live && !ebay.closable) attention = "Sold — end this auction / variation listing yourself on eBay";
     else if (u.status === "SOLD" && !u.closeDone) attention = lastFailure.get(u.id) ?? "Sold — closing the other listing on the next sync";
